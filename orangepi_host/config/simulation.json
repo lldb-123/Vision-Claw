@@ -1,0 +1,18 @@
+{
+  "initial_bin": {"single": 6, "full": 1},
+  "axis_max_mm": 260,
+  "park_mm": [10, 10],
+  "travel_mm_s": 105,
+  "push_mm_s": 45,
+  "z_up_us": 2500,
+  "z_down_us": 500,
+  "z_ms": 350,
+  "tray": {"speed": 25, "CW": [500, 900, 1250], "CCW": [550, 950, 1300], "settle_s": 0.15},
+  "action_timeout_s": 5,
+  "home_timeout_s": 90,
+  "round_limit_s": 180,
+  "mock_edge_s": 0.13,
+  "verify_settle_s": 0.25,
+  "display_ack_s": 3,
+  "display_attempts": 2
+}

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>VisionClaw 分拣成绩</title>
+<style>
+  :root { color-scheme: dark; font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    background: #101722; color: #f4f7fb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: 64px 1fr 84px; }
+  header { padding: 0 28px; display: flex; align-items: center; gap: 20px;
+    border-bottom: 1px solid #3a4b5e; background: #192635; }
+  body[data-state="ESTOP"] header, body[data-state="ERROR"] header,
+  body[data-state="DISPLAY_ERROR"] header { background: #832e31; }
+  #status { font-size: 26px; font-weight: 700; }
+  #timer { margin-left: auto; font-size: 24px; font-variant-numeric: tabular-nums; }
+  #connection { color: #bdcde0; font-size: 18px; }
+  main { display: grid; grid-template-columns: 44% 1fr; align-items: center;
+    gap: 30px; padding: 24px 32px; min-width: 0; }
+  #photo { width: 100%; max-width: 360px; aspect-ratio: 1; justify-self: center;
+    display: grid; place-items: center; background: #222f3d; border-radius: 16px; overflow: hidden; }
+  #photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  #photo span { font-size: 25px; color: #b3c3d3; }
+  dl { margin: 0; min-width: 0; display: grid; gap: 15px; }
+  dl div { display: grid; grid-template-columns: 232px 1fr; align-items: baseline; gap: 10px; }
+  dt { color: #b8c9dc; font-size: 36px; white-space: nowrap; }
+  dd { margin: 0; font-size: 36px; line-height: 1.2; overflow-wrap: anywhere; font-weight: 700; }
+  #total { font-size: 66px; color: #85e3ae; font-variant-numeric: tabular-nums; }
+  footer { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-top: 1px solid #3a4b5e; }
+  .box { padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; align-content: center;
+    gap: 3px 8px; border-right: 1px solid #3a4b5e; color: #bdcde0; }
+  .box:last-child { border-right: 0; }
+  .box strong { color: #f4f7fb; font-variant-numeric: tabular-nums; }
+  .box span:last-child { grid-column: 1 / -1; font-size: 14px; }
+  @media (max-width: 800px) {
+    header { padding: 0 14px; gap: 12px; }
+    main { gap: 16px; padding: 16px; }
+    dl div { grid-template-columns: 1fr; gap: 4px; }
+    dt { font-size: 20px; }
+    dd { font-size: 30px; }
+    #total { font-size: 48px; }
+  }
+</style>
+<body>
+<header>
+  <strong id="status">正在连接</strong>
+  <span id="timer">00:00 / 03:00</span>
+  <span id="connection">模拟演示</span>
+</header>
+<main>
+  <div id="photo"><span>等待已确认货物</span></div>
+  <dl aria-label="分拣结果">
+    <div><dt>序号</dt><dd id="sequence">—</dd></div>
+    <div><dt>名称</dt><dd id="name">—</dd></div>
+    <div><dt>盒号</dt><dd id="bin">—</dd></div>
+    <div><dt>分拣成功总数</dt><dd id="total">0</dd></div>
+  </dl>
+</main>
+<footer id="bins" aria-label="各盒计数"></footer>
+<script>
+const view = Object.fromEntries(['status','timer','connection','photo','sequence','name','bin','total','bins']
+  .map(id => [id, document.getElementById(id)]));
+const messages = {IDLE:'待机 · 请按启动键', HOMING:'正在回零', FINISHED:'分拣完成',
+  ERROR:'分拣异常', ESTOP:'急停', STOPPED:'已停止', DEADLINE:'比赛时间到', DISPLAY_ERROR:'显示回执超时',
+  DISPLAY_ACK:'已确认落料'};
+const faults = {NO_DROP:'未检测到落料', DROP_UNCERTAIN:'落料存疑', VISION_ERROR:'视觉检查失败'};
+const boxes = Array.from({length: 6}, (_, index) => {
+  const box = document.createElement('div');
+  box.className = 'box';
+  const label = document.createElement('span');
+  label.textContent = `${index + 1} 号盒`;
+  const count = document.createElement('strong');
+  count.textContent = '0';
+  const name = document.createElement('span');
+  box.append(label, count, name);
+  view.bins.append(box);
+  return {count, name};
+});
+const time = seconds => `${String(Math.floor(seconds / 60)).padStart(2,'0')}:${String(Math.floor(seconds % 60)).padStart(2,'0')}`;
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+let latest, round, shown, loading, lastAck, pendingAck;
+
+function receive(state) {
+  latest = state;
+  document.body.dataset.state = state.state;
+  view.status.textContent = faults[state.reason] || messages[state.state] || '自主分拣中';
+  view.timer.textContent = `${time(state.elapsed_s)} / ${time(state.limit_s)}`;
+  if (state.round_id !== round) {
+    round = state.round_id;
+    shown = loading = lastAck = null;
+    const placeholder = document.createElement('span');
+    placeholder.textContent = '等待已确认货物';
+    view.photo.replaceChildren(placeholder);
+    for (const field of ['sequence', 'name', 'bin']) view[field].textContent = '—';
+    view.total.textContent = '0';
+  }
+  state.bins.forEach((bin, index) => {
+    boxes[index].count.textContent = bin.count;
+    boxes[index].name.textContent = bin.count ? bin.name : '';
+  });
+  renderResult();
+}
+
+async function renderResult() {
+  const state = latest;
+  const result = state?.result;
+  if (!result) return;
+  const key = `${result.round_id}/${result.sequence}`;
+  if (shown !== key) {
+    const attempt = `${key}/${state.display_attempt}`;
+    if (loading === attempt) return;
+    loading = attempt;
+    const image = new Image();
+    image.alt = result.name;
+    image.src = result.image;
+    try { await image.decode(); } catch { return; }
+    if (loading !== attempt || latest.round_id !== result.round_id || latest.result?.sequence !== result.sequence) return;
+    view.photo.replaceChildren(image);
+    for (const field of ['sequence', 'name', 'bin', 'total']) view[field].textContent = result[field];
+    shown = key;
+  }
+  confirmDisplay();
+}
+
+async function confirmDisplay() {
+  const state = latest;
+  if (!state?.awaiting_display || document.visibilityState !== 'visible') return;
+  const {round_id, sequence} = state.result;
+  const key = `${round_id}/${sequence}`;
+  const attempt = `${key}/${state.display_attempt}`;
+  if (shown !== key || lastAck === attempt || pendingAck === attempt) return;
+  pendingAck = attempt;
+  try {
+    await frame();
+    await frame();
+    if (shown !== key || latest.result?.round_id !== round_id || latest.result?.sequence !== sequence ||
+        !latest.awaiting_display || document.visibilityState !== 'visible') return;
+    const reply = await fetch('/api/display/ack', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({round_id, sequence, token:'__DISPLAY_TOKEN__'})});
+    if (reply.ok) lastAck = attempt;
+  } catch { /* A new snapshot or server retry can trigger another receipt. */ }
+  finally { if (pendingAck === attempt) pendingAck = null; }
+}
+
+const stream = new EventSource('/api/display/events');
+stream.onopen = () => { view.connection.textContent = '模拟演示'; loading = null; };
+stream.onmessage = ev => receive(JSON.parse(ev.data));
+stream.onerror = () => { view.connection.textContent = '连接恢复中'; };
+document.addEventListener('visibilitychange', confirmDisplay);
+</script>
+</body>
+</html>
